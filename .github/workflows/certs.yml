@@ -1,0 +1,58 @@
+name: Build Sertifikat SSL Terbaru (TWRP & Bugjaeger)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-certs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate Sertifikat Android (.0) & ZIP TWRP
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq openssl ca-certificates zip
+          mkdir -p out/system/etc/security/cacerts
+          mkdir -p out/META-INF/com/google/android
+
+          # Ekstrak semua sertifikat Google Trust Services (GTS) & ISRG terbaru ke format Android (.0)
+          for cert in /usr/share/ca-certificates/mozilla/GTS_Root_R*.crt /usr/share/ca-certificates/mozilla/ISRG_Root_*.crt /usr/share/ca-certificates/mozilla/GlobalSign_Root_CA*.crt; do
+            if [ -f "$cert" ]; then
+              HASH=$(openssl x509 -inform PEM -subject_hash_old -in "$cert" | head -1)
+              openssl x509 -inform PEM -text -in "$cert" > "out/system/etc/security/cacerts/${HASH}.0"
+            fi
+          done
+
+          # Buat skrip updater-script TWRP otomatis
+          cat << 'EOF' > out/META-INF/com/google/android/updater-script
+          ui_print("Memasang Sertifikat SSL Terbaru...");
+          mount("ext4", "EMMC", "/dev/block/platform/sprd-sdhci.3/by-name/SYSTEM", "/system");
+          run_program("/sbin/busybox", "mount", "/system");
+          package_extract_dir("system", "/system");
+          set_perm_recursive(0, 0, 0755, 0644, "/system/etc/security/cacerts");
+          unmount("/system");
+          ui_print("Selesai!");
+          EOF
+
+          # Unduh update-binary dummy shell script standar TWRP
+          cat << 'EOF' > out/META-INF/com/google/android/update-binary
+          #!/sbin/sh
+          OUTFD=$2
+          ZIP=$3
+          mount /system 2>/dev/null
+          mkdir -p /tmp/cert_install
+          unzip -o "$ZIP" "system/*" -d /tmp/cert_install
+          cp -f /tmp/cert_install/system/etc/security/cacerts/*.0 /system/etc/security/cacerts/
+          chmod 644 /system/etc/security/cacerts/*.0
+          chown 0:0 /system/etc/security/cacerts/*.0
+          umount /system 2>/dev/null
+          exit 0
+          EOF
+          chmod +x out/META-INF/com/google/android/update-binary
+
+          # Bungkus menjadi TWRP flashable ZIP
+          cd out && zip -r ../TWRP-Update-Certs-Android6.zip META-INF system
+
+      - name: Upload ZIP Sertifikat
+        uses: actions/upload-artifact@v4
+        with:
+          name: TWRP-Update-Certs-Android6
+          path: TWRP-Update-Certs-Android6.zip
